@@ -1,0 +1,51 @@
+{
+  "templateProfiles": {
+    "InProcess": {
+      "displayName": "In Process Inspection",
+      "templateFileName": "In Process Inspection Template.xlsx",
+      "inspectionReportSheet": "Inspection Report",
+      "guidelinesSheet": "Guidelines",
+      "notesSheet": "Notes",
+      "headerRow": 1,
+      "dataStartRow": 3,
+      "columns": {
+        "num": "A",
+        "spec": "B",
+        "inspRate": "C",
+        "sampleStart": "D",
+        "sampleEnd": "CE"
+      },
+      "maxSampleColumns": 80
+    }
+  },
+  "customPropertyKeys": {
+    "partNumber": [
+      "Part Number",
+      "PartNo",
+      "PARTNO",
+      "PN",
+      "Number"
+    ],
+    "revision": [
+      "Revision",
+      "Rev",
+      "REV",
+      "Revision Number"
+    ]
+  },
+  "inspectionRates": {
+    "parentheticalOrReference": "1st/ Last",
+    "default": "Level 2"
+  },
+  "zoneSettings": {
+    "fallbackToSequential": true,
+    "sequentialWarningMessage": "Drawing zones unavailable; using sequential numbering."
+  },
+  "pdfExport": {
+    "enabled": true,
+    "allSheets": true
+  },
+  "extraction": {
+    "excludeTitleBlockNotes": true
+  }
+}
