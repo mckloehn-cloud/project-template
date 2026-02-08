@@ -14,6 +14,71 @@ namespace MkfsInspectionReportExporter.Extraction
     /// </summary>
     public static class SpecStringBuilder
     {
+        // Unit conversion factor from system units (meters) to display units.
+        // Default to mm (×1000); overridden per-drawing via SetDrawingUnits.
+        private static double _defaultUnitConversion = 1000.0; // meters → mm
+        private static string _defaultUnitSuffix = ""; // no suffix by default
+        private static int _defaultDecimalPlaces = 3;
+
+        /// <summary>
+        /// Configure the unit conversion for the current drawing.
+        /// Call this once before extraction begins.
+        /// </summary>
+        /// <param name="modelDoc">The active drawing document.</param>
+        public static void SetDrawingUnits(ModelDoc2 modelDoc)
+        {
+            if (modelDoc == null) return;
+
+            try
+            {
+                // ModelDoc2::GetUnits returns unit system info
+                // [0]=length unit, [1]=angle unit, [2]=length decimal places,
+                // [3]=angle decimal places
+                // swLengthUnit_e: 0=mm, 1=cm, 2=m, 3=in, 4=ft, 5=ft-in, 6=um
+                int[] units = (int[])modelDoc.GetUnits();
+                if (units != null && units.Length >= 3)
+                {
+                    int lengthUnit = units[0];
+                    _defaultDecimalPlaces = units[2];
+
+                    switch (lengthUnit)
+                    {
+                        case 0: // mm
+                            _defaultUnitConversion = 1000.0;
+                            _defaultUnitSuffix = "";
+                            break;
+                        case 1: // cm
+                            _defaultUnitConversion = 100.0;
+                            _defaultUnitSuffix = "";
+                            break;
+                        case 2: // m
+                            _defaultUnitConversion = 1.0;
+                            _defaultUnitSuffix = "";
+                            break;
+                        case 3: // inches
+                            _defaultUnitConversion = 39.3700787402;
+                            _defaultUnitSuffix = "";
+                            break;
+                        case 4: // feet
+                            _defaultUnitConversion = 3.28084;
+                            _defaultUnitSuffix = "";
+                            break;
+                        case 6: // micrometers
+                            _defaultUnitConversion = 1e6;
+                            _defaultUnitSuffix = "";
+                            break;
+                        default:
+                            _defaultUnitConversion = 1000.0; // fallback to mm
+                            break;
+                    }
+                }
+            }
+            catch
+            {
+                // Keep defaults (mm)
+            }
+        }
+
         /// <summary>
         /// Build spec string for a dimension instance.
         /// </summary>
@@ -31,19 +96,28 @@ namespace MkfsInspectionReportExporter.Extraction
 
         /// <summary>
         /// Build spec string for a GD&amp;T frame.
+        /// Prefers as-displayed annotation text; falls back to structured token assembly.
         /// </summary>
-        public static string BuildForGtol(IGtol gtol, CharacteristicInstance ci)
+        public static string BuildForGtol(IGtol gtol, CharacteristicInstance ci,
+            Annotation annotation = null)
         {
             if (gtol == null) return "";
 
+            // Try as-displayed text from the parent annotation first
+            string displayText = TryGetGtolDisplayText(gtol, annotation);
+            if (!string.IsNullOrWhiteSpace(displayText))
+            {
+                // Still populate tokens for structured data (v2 needs them)
+                PopulateGtolTokens(gtol, ci);
+                return displayText.Trim();
+            }
+
+            // Fallback: build from structured frame data
             var sb = new StringBuilder();
             try
             {
-                // GetTextAtIndex returns the text items of the frame.
-                // Frame items: symbol | tolerance | datum references
                 var tokens = new List<string>();
 
-                // Get the frame text items from the Gtol
                 object frameItems = gtol.GetFrameSymbols2();
                 if (frameItems is short[] symbols)
                 {
@@ -55,18 +129,16 @@ namespace MkfsInspectionReportExporter.Extraction
                     }
                 }
 
-                // Get tolerance values
                 object tolValues = gtol.GetFrameValues();
                 if (tolValues is double[] vals)
                 {
                     foreach (double v in vals)
                     {
                         if (Math.Abs(v) > 1e-12)
-                            tokens.Add(FormatDimValue(v));
+                            tokens.Add(FormatValue(v, _defaultUnitConversion));
                     }
                 }
 
-                // Get datum references
                 for (int i = 0; i < 3; i++)
                 {
                     try
@@ -80,7 +152,6 @@ namespace MkfsInspectionReportExporter.Extraction
 
                 ci.GtolFrameTokens = tokens.ToArray();
 
-                // Flatten to readable string
                 if (tokens.Count > 0)
                     sb.Append(string.Join(" | ", tokens));
             }
@@ -90,6 +161,76 @@ namespace MkfsInspectionReportExporter.Extraction
             }
 
             return sb.Length > 0 ? sb.ToString() : "[GD&T frame]";
+        }
+
+        private static string TryGetGtolDisplayText(IGtol gtol, Annotation annotation)
+        {
+            // Method 1: Try IAnnotation::GetText on the parent annotation
+            if (annotation != null)
+            {
+                try
+                {
+                    // Some SW versions expose text via the annotation object
+                    var annType = annotation.GetType();
+                    var getText = annType.GetMethod("GetText");
+                    if (getText != null)
+                    {
+                        object textResult = getText.Invoke(annotation, null);
+                        if (textResult is string text && !string.IsNullOrWhiteSpace(text))
+                            return text;
+                    }
+                }
+                catch { }
+            }
+
+            // Method 2: Try IGtol::GetTextAll (available in newer SW APIs)
+            try
+            {
+                var gtolType = gtol.GetType();
+                var getTextAll = gtolType.GetMethod("GetTextAll");
+                if (getTextAll != null)
+                {
+                    object textResult = getTextAll.Invoke(gtol, null);
+                    if (textResult is string text && !string.IsNullOrWhiteSpace(text))
+                        return text;
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static void PopulateGtolTokens(IGtol gtol, CharacteristicInstance ci)
+        {
+            try
+            {
+                var tokens = new List<string>();
+
+                object frameItems = gtol.GetFrameSymbols2();
+                if (frameItems is short[] symbols)
+                {
+                    foreach (short sym in symbols)
+                    {
+                        string symText = GtolSymbolToString(sym);
+                        if (!string.IsNullOrEmpty(symText))
+                            tokens.Add(symText);
+                    }
+                }
+
+                for (int i = 0; i < 3; i++)
+                {
+                    try
+                    {
+                        string datum = gtol.GetFrameDatums(i);
+                        if (!string.IsNullOrWhiteSpace(datum))
+                            tokens.Add(datum.Trim());
+                    }
+                    catch { }
+                }
+
+                ci.GtolFrameTokens = tokens.ToArray();
+            }
+            catch { }
         }
 
         private static string TryGetCalloutText(IDisplayDimension dispDim)
@@ -127,7 +268,7 @@ namespace MkfsInspectionReportExporter.Extraction
             else if (dimType == (int)swDimensionType_e.swDimensionTypeRadial)
                 prefix = "R";
 
-            string nomStr = FormatDimValue(nominal);
+            string nomStr = FormatValue(nominal, _defaultUnitConversion);
             sb.Append(prefix);
             sb.Append(nomStr);
 
@@ -147,26 +288,26 @@ namespace MkfsInspectionReportExporter.Extraction
                         double minVal = tol.GetMinValue();
                         ci.ToleranceMax = maxVal;
                         ci.ToleranceMin = minVal;
-                        sb.Append($" +{FormatTolValue(maxVal)}/{FormatTolValue(minVal)}");
+                        sb.Append($" +{FormatValue(maxVal, _defaultUnitConversion)}/{FormatValue(minVal, _defaultUnitConversion)}");
                         break;
 
                     case swTolType_e.swTolSYMMETRIC:
                         double symVal = tol.GetMaxValue();
                         ci.ToleranceMax = symVal;
                         ci.ToleranceMin = -symVal;
-                        sb.Append($" \u00B1{FormatTolValue(symVal)}"); // ±
+                        sb.Append($" \u00B1{FormatValue(symVal, _defaultUnitConversion)}"); // ±
                         break;
 
                     case swTolType_e.swTolMIN:
                         double minOnly = tol.GetMinValue();
                         ci.ToleranceMin = minOnly;
-                        sb.Append($" MIN {FormatTolValue(minOnly)}");
+                        sb.Append($" MIN {FormatValue(minOnly, _defaultUnitConversion)}");
                         break;
 
                     case swTolType_e.swTolMAX:
                         double maxOnly = tol.GetMaxValue();
                         ci.ToleranceMax = maxOnly;
-                        sb.Append($" MAX {FormatTolValue(maxOnly)}");
+                        sb.Append($" MAX {FormatValue(maxOnly, _defaultUnitConversion)}");
                         break;
 
                     case swTolType_e.swTolLIMIT:
@@ -176,7 +317,7 @@ namespace MkfsInspectionReportExporter.Extraction
                         ci.ToleranceMin = limMin;
                         sb.Clear();
                         sb.Append(prefix);
-                        sb.Append($"{FormatDimValue(nominal + limMax)} - {FormatDimValue(nominal + limMin)}");
+                        sb.Append($"{FormatValue(nominal + limMax, _defaultUnitConversion)} - {FormatValue(nominal + limMin, _defaultUnitConversion)}");
                         break;
 
                     case swTolType_e.swTolBASIC:
@@ -200,22 +341,21 @@ namespace MkfsInspectionReportExporter.Extraction
             return sb.ToString();
         }
 
-        private static string FormatDimValue(double meters)
+        /// <summary>
+        /// Format a system-unit value (meters) into drawing units using the
+        /// configured conversion factor and decimal places.
+        /// </summary>
+        private static string FormatValue(double systemValue, double unitConversion)
         {
-            // Convert from meters to mm for display (typical for metric drawings)
-            // For inch drawings, the value would need different treatment.
-            // We'll present the raw system-unit value formatted, since the callout
-            // text path is preferred anyway.
-            double mm = meters * 1000.0;
-            if (Math.Abs(mm) < 100)
-                return mm.ToString("F3", CultureInfo.InvariantCulture);
-            return mm.ToString("F2", CultureInfo.InvariantCulture);
-        }
+            double displayValue = systemValue * unitConversion;
+            int decimals = _defaultDecimalPlaces;
 
-        private static string FormatTolValue(double meters)
-        {
-            double mm = meters * 1000.0;
-            return mm.ToString("F3", CultureInfo.InvariantCulture);
+            // Use fewer decimals for large values
+            if (Math.Abs(displayValue) >= 100 && decimals > 2)
+                decimals = 2;
+
+            string fmt = "F" + decimals;
+            return displayValue.ToString(fmt, CultureInfo.InvariantCulture);
         }
 
         private static string GtolSymbolToString(short symbol)

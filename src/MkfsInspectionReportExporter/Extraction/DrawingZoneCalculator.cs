@@ -18,6 +18,10 @@ namespace MkfsInspectionReportExporter.Extraction
         private readonly double _colWidth;
         private readonly double _rowHeight;
         private readonly bool _valid;
+        private readonly bool _usingHeuristicGrid;
+
+        /// <summary>True if the zone grid was determined by paper-size heuristic rather than API data.</summary>
+        public bool IsUsingHeuristicGrid => _usingHeuristicGrid;
 
         /// <summary>
         /// Initialise from a SolidWorks Sheet object.
@@ -96,8 +100,11 @@ namespace MkfsInspectionReportExporter.Extraction
                     else if (widthInches <= 24)  { zoneColumns = 10; zoneRows = 7; }
                     else                         { zoneColumns = 12; zoneRows = 8; }
 
-                    logger?.Info($"DrawingZoneCalculator: Using default zone grid {zoneColumns}x{zoneRows} " +
-                                 $"for sheet size {widthInches:F1}\"x{heightInches:F1}\".");
+                    logger?.Warn($"DrawingZoneCalculator: Zone API properties not available; " +
+                                 $"using heuristic grid {zoneColumns}x{zoneRows} " +
+                                 $"for sheet size {widthInches:F1}\"x{heightInches:F1}\". " +
+                                 $"Zone strings may be inaccurate for custom zone schemes.");
+                    _usingHeuristicGrid = true;
                 }
 
                 _numColumns = zoneColumns;

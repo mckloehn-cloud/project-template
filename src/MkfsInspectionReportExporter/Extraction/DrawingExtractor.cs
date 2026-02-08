@@ -37,6 +37,9 @@ namespace MkfsInspectionReportExporter.Extraction
 
             _logger?.Info($"Starting extraction from: {_modelDoc.GetPathName()}");
 
+            // 0. Configure unit conversion based on the drawing's unit system
+            SpecStringBuilder.SetDrawingUnits(_modelDoc);
+
             // 1. Read custom properties
             result.ResolvedPartNumber = CustomPropertyReader.ResolvePartNumber(
                 _modelDoc, out string pnKey, _logger);
@@ -68,6 +71,11 @@ namespace MkfsInspectionReportExporter.Extraction
 
                 Sheet swSheet = _drawing.GetCurrentSheet();
                 var zoneCalc = new DrawingZoneCalculator(swSheet, _logger);
+
+                // Build sheet format annotation names for title block exclusion
+                HashSet<string> formatAnnotationNames = null;
+                if (_excludeTitleBlockNotes)
+                    formatAnnotationNames = GetSheetFormatAnnotationNames(swSheet);
 
                 _logger?.Info($"Processing sheet '{sheetName}' ({sheetIdx + 1}/{sheetNames.Length})");
 
@@ -118,7 +126,7 @@ namespace MkfsInspectionReportExporter.Extraction
                                 viewName, viewIdx, zoneCalc, result);
 
                             ExtractNotesFromView(view, sheetName, viewName,
-                                zoneCalc, result, isSheetView);
+                                zoneCalc, result, isSheetView, formatAnnotationNames);
                         }
                     }
                 }
@@ -135,13 +143,22 @@ namespace MkfsInspectionReportExporter.Extraction
             SortCharacteristics(result);
 
             // 4. Assign instance indexes, Num values, and inspection rates
-            bool zonesAvailable = result.Characteristics.Any(c => !string.IsNullOrEmpty(c.Zone));
-            bool fallback = !zonesAvailable && IreConfiguration.Instance.ZoneSettings.FallbackToSequential;
+            int totalCount = result.Characteristics.Count;
+            int missingZoneCount = result.Characteristics.Count(c => string.IsNullOrEmpty(c.Zone));
+            bool allZonesMissing = (missingZoneCount == totalCount && totalCount > 0);
+            bool someZonesMissing = (missingZoneCount > 0 && missingZoneCount < totalCount);
 
-            if (fallback)
+            if (allZonesMissing && IreConfiguration.Instance.ZoneSettings.FallbackToSequential)
             {
                 _logger?.Warn(IreConfiguration.Instance.ZoneSettings.SequentialWarningMessage);
                 result.Warnings.Add(IreConfiguration.Instance.ZoneSettings.SequentialWarningMessage);
+            }
+            else if (someZonesMissing)
+            {
+                string partialMsg = $"Zone resolution failed for {missingZoneCount} of " +
+                    $"{totalCount} characteristics; using sequential numbering for those.";
+                _logger?.Warn(partialMsg);
+                result.Warnings.Add(partialMsg);
             }
 
             for (int i = 0; i < result.Characteristics.Count; i++)
@@ -149,11 +166,9 @@ namespace MkfsInspectionReportExporter.Extraction
                 var ci = result.Characteristics[i];
                 ci.InstanceIndex = i + 1;
 
-                // Num column
+                // Num column: use zone when available, sequential fallback otherwise
                 if (!string.IsNullOrEmpty(ci.Zone))
                     ci.NumValue = ci.Zone;
-                else if (fallback)
-                    ci.NumValue = (i + 1).ToString();
                 else
                     ci.NumValue = (i + 1).ToString();
 
@@ -332,7 +347,7 @@ namespace MkfsInspectionReportExporter.Extraction
 
                     SetAnnotationPosition(ann, ci, zoneCalc);
 
-                    ci.SpecString = SpecStringBuilder.BuildForGtol(gtol, ci);
+                    ci.SpecString = SpecStringBuilder.BuildForGtol(gtol, ci, ann);
                     ci.DisplayText = ci.SpecString;
 
                     result.Characteristics.Add(ci);
@@ -349,7 +364,8 @@ namespace MkfsInspectionReportExporter.Extraction
         #region Notes extraction
 
         private void ExtractNotesFromView(IView view, string sheetName, string viewName,
-            DrawingZoneCalculator zoneCalc, ExtractionResult result, bool isSheetView)
+            DrawingZoneCalculator zoneCalc, ExtractionResult result, bool isSheetView,
+            HashSet<string> formatAnnotationNames = null)
         {
             try
             {
@@ -365,29 +381,11 @@ namespace MkfsInspectionReportExporter.Extraction
                     if (annType != (int)swAnnotationType_e.swNote)
                         continue;
 
-                    // If excluding title block notes: skip sheet-format annotations
+                    // If excluding title block notes: check against sheet format annotation list
                     if (_excludeTitleBlockNotes && isSheetView)
                     {
-                        // Check if the annotation is owned by the sheet format
-                        try
-                        {
-                            INote note = (INote)ann.GetSpecificAnnotation();
-                            if (note != null)
-                            {
-                                // Annotations on the sheet format (title block) typically have
-                                // an owner that is the sheet format. We check if the annotation
-                                // is in the sheet format layer.
-                                int layerOverride = ann.Layer;
-                                // A more reliable check: sheet-format notes are returned by
-                                // Sheet.GetSheetFormatAnnotations. We'll use a simple heuristic:
-                                // if the note belongs to the first view (sheet view) and
-                                // exclusion is on, we'll check if it's tagged as format.
-                                bool isFormatNote = IsSheetFormatAnnotation(ann);
-                                if (isFormatNote)
-                                    continue;
-                            }
-                        }
-                        catch { }
+                        if (IsSheetFormatAnnotation(ann, formatAnnotationNames))
+                            continue;
                     }
 
                     INote noteObj = (INote)ann.GetSpecificAnnotation();
@@ -417,24 +415,67 @@ namespace MkfsInspectionReportExporter.Extraction
             }
         }
 
-        private bool IsSheetFormatAnnotation(Annotation ann)
+        /// <summary>
+        /// Build a set of annotation names that belong to the sheet format (title block)
+        /// for the given sheet. Uses ISheet::GetSheetFormatAnnotations when available,
+        /// with a name-based heuristic as fallback.
+        /// </summary>
+        private HashSet<string> GetSheetFormatAnnotationNames(Sheet swSheet)
         {
-            // Heuristic: sheet format annotations often have names starting with
-            // "DetailItem" or "Sheet Format" prefixes. This is imperfect but reasonable
-            // for v1. A more robust approach would compare against the sheet format's
-            // annotation list.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (swSheet == null) return names;
+
             try
             {
-                string name = ann.GetName();
-                if (string.IsNullOrEmpty(name)) return false;
+                // ISheet::GetSheetFormatAnnotations returns the annotations owned by
+                // the sheet format (title block).
+                object formatAnns = swSheet.GetSheetFormatAnnotations();
+                if (formatAnns is object[] annArray)
+                {
+                    foreach (object annObj in annArray)
+                    {
+                        var ann = annObj as Annotation;
+                        if (ann != null)
+                        {
+                            string name = ann.GetName();
+                            if (!string.IsNullOrEmpty(name))
+                                names.Add(name);
+                        }
+                    }
 
-                // Sheet format notes in SolidWorks commonly have these patterns
-                if (name.StartsWith("Format", StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (name.Contains("SheetFormat"))
-                    return true;
+                    if (names.Count > 0)
+                        return names;
+                }
             }
-            catch { }
+            catch
+            {
+                // API method not available; fall through to heuristic
+            }
+
+            // Fallback heuristic: common sheet format annotation name patterns.
+            // This is used only when the API method above is unavailable.
+            _logger?.Info("Sheet format annotation API unavailable; using name-based heuristic for title block note exclusion.");
+            return null; // null signals the caller to use the heuristic
+        }
+
+        private bool IsSheetFormatAnnotation(Annotation ann, HashSet<string> formatNames)
+        {
+            string name = ann.GetName();
+            if (string.IsNullOrEmpty(name)) return false;
+
+            // If we have the definitive list from the API, use it
+            if (formatNames != null)
+                return formatNames.Contains(name);
+
+            // Heuristic fallback
+            if (name.StartsWith("Format", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (name.Contains("SheetFormat"))
+                return true;
+            // DetailItem annotations in the sheet view are typically title block fields
+            if (name.StartsWith("DetailItem", StringComparison.OrdinalIgnoreCase))
+                return true;
 
             return false;
         }

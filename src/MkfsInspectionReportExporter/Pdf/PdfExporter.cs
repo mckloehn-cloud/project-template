@@ -15,12 +15,19 @@ namespace MkfsInspectionReportExporter.Pdf
         private readonly ISldWorks _swApp;
         private readonly ModelDoc2 _modelDoc;
         private readonly ExportLogger _logger;
+        private readonly string _resolvedPartNumber;
+        private readonly string _resolvedRevision;
 
-        public PdfExporter(ISldWorks swApp, ModelDoc2 modelDoc, ExportLogger logger)
+        /// <param name="resolvedPartNumber">Part number resolved from drawing custom properties (fallback if dialog fields are empty).</param>
+        /// <param name="resolvedRevision">Revision resolved from drawing custom properties (fallback if dialog fields are empty).</param>
+        public PdfExporter(ISldWorks swApp, ModelDoc2 modelDoc, ExportLogger logger,
+            string resolvedPartNumber = null, string resolvedRevision = null)
         {
             _swApp = swApp ?? throw new ArgumentNullException(nameof(swApp));
             _modelDoc = modelDoc ?? throw new ArgumentNullException(nameof(modelDoc));
             _logger = logger;
+            _resolvedPartNumber = resolvedPartNumber;
+            _resolvedRevision = resolvedRevision;
         }
 
         /// <summary>
@@ -92,8 +99,13 @@ namespace MkfsInspectionReportExporter.Pdf
 
         private string BuildPdfPath(ExportSettings settings)
         {
-            string partNo = settings.PartNumber;
-            string rev = settings.Revision;
+            // Use dialog values first; if empty, fall back to resolved custom properties
+            string partNo = !string.IsNullOrEmpty(settings.PartNumber)
+                ? settings.PartNumber
+                : _resolvedPartNumber;
+            string rev = !string.IsNullOrEmpty(settings.Revision)
+                ? settings.Revision
+                : _resolvedRevision;
             string job = settings.JobNumber;
 
             string filename;
@@ -101,9 +113,13 @@ namespace MkfsInspectionReportExporter.Pdf
             {
                 filename = $"{partNo}-{rev}-{job}_Drawing.pdf";
             }
+            else if (!string.IsNullOrEmpty(partNo))
+            {
+                filename = $"{partNo}-{job}_Drawing.pdf";
+            }
             else
             {
-                // Fallback: use drawing file name
+                // Last resort: use drawing file name per PRD fallback
                 string drawingName = Path.GetFileNameWithoutExtension(
                     _modelDoc.GetPathName() ?? "Drawing");
                 filename = $"{drawingName}-{job}_Drawing.pdf";

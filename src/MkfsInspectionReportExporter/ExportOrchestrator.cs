@@ -112,7 +112,8 @@ namespace MkfsInspectionReportExporter
                 string pdfPath = null;
                 if (settings.ExportPdf)
                 {
-                    var pdfExporter = new PdfExporter(_swApp, _modelDoc, logger);
+                    var pdfExporter = new PdfExporter(_swApp, _modelDoc, logger,
+                        result.ResolvedPartNumber, result.ResolvedRevision);
                     pdfPath = pdfExporter.Export(settings);
                 }
 
