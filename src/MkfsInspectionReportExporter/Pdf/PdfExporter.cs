@@ -97,7 +97,7 @@ namespace MkfsInspectionReportExporter.Pdf
             }
         }
 
-        private string BuildPdfPath(ExportSettings settings)
+        internal string BuildPdfPath(ExportSettings settings)
         {
             // Use dialog values first; if empty, fall back to resolved custom properties
             string partNo = !string.IsNullOrEmpty(settings.PartNumber)

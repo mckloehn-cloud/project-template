@@ -123,6 +123,22 @@ namespace MkfsInspectionReportExporter.Extraction
         public bool IsValid => _valid;
 
         /// <summary>
+        /// Internal constructor for unit testing — directly specify sheet dimensions and zone grid.
+        /// </summary>
+        internal DrawingZoneCalculator(double sheetWidth, double sheetHeight,
+            int numColumns, int numRows)
+        {
+            _sheetWidth = sheetWidth;
+            _sheetHeight = sheetHeight;
+            _numColumns = numColumns;
+            _numRows = numRows;
+            _colWidth = sheetWidth / numColumns;
+            _rowHeight = sheetHeight / numRows;
+            _valid = (sheetWidth > 0 && sheetHeight > 0 && numColumns > 0 && numRows > 0);
+            _usingHeuristicGrid = false;
+        }
+
+        /// <summary>
         /// Compute the zone string for a point in drawing coordinates.
         /// </summary>
         /// <param name="x">X position in drawing units (meters from left).</param>

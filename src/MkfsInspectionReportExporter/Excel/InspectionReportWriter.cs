@@ -313,7 +313,7 @@ namespace MkfsInspectionReportExporter.Excel
         /// <summary>
         /// Convert a column letter (e.g. "A", "CE") to a 1-based column index.
         /// </summary>
-        private static int ColIndex(string colLetter)
+        internal static int ColIndex(string colLetter)
         {
             if (string.IsNullOrEmpty(colLetter))
                 return 1;

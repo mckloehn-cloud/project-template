@@ -342,10 +342,19 @@ namespace MkfsInspectionReportExporter.Extraction
         }
 
         /// <summary>
+        /// Configure units directly for testing without a ModelDoc2 instance.
+        /// </summary>
+        internal static void SetUnitsForTesting(double unitConversion, int decimalPlaces)
+        {
+            _defaultUnitConversion = unitConversion;
+            _defaultDecimalPlaces = decimalPlaces;
+        }
+
+        /// <summary>
         /// Format a system-unit value (meters) into drawing units using the
         /// configured conversion factor and decimal places.
         /// </summary>
-        private static string FormatValue(double systemValue, double unitConversion)
+        internal static string FormatValue(double systemValue, double unitConversion)
         {
             double displayValue = systemValue * unitConversion;
             int decimals = _defaultDecimalPlaces;
